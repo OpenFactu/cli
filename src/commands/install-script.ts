@@ -17,6 +17,8 @@ export function registerInstallScriptCommand(program: Command) {
     .option('--dir <dir>', 'Directorio por defecto')
     .option('-m, --monitoring', 'Incluir opcion de monitoreo en el script')
     .option('-s, --service', 'Incluir opcion de servicio systemd en el script')
+    .option('-a, --ai', 'Incluir opcion de IA local (Ollama) en el script (CPU)')
+    .option('--ai-gpu', 'Incluir opcion de IA local (Ollama) en el script (GPU por defecto)')
     .action(async (opts) => {
       console.log();
       console.log(chalk.bold.white('  OpenFactu — Generar Script de Instalacion'));
@@ -28,6 +30,8 @@ export function registerInstallScriptCommand(program: Command) {
         const defaultDir = opts.dir || '$HOME/openfactu';
         const includeMonitoring = opts.monitoring || false;
         const includeService = opts.service || false;
+        const includeAi = opts.ai || opts.aiGpu || false;
+        const defaultAiMode = opts.aiGpu ? 'gpu' : opts.ai ? 'cpu' : '';
 
         if (!opts.output.includes('.sh')) {
           opts.output += '.sh';
@@ -39,6 +43,8 @@ export function registerInstallScriptCommand(program: Command) {
           defaultDir,
           includeMonitoring,
           includeService,
+          includeAi,
+          defaultAiMode,
         });
 
         const spinner = ora('Generando script...').start();
@@ -69,8 +75,10 @@ function generateInstallScript(options: {
   defaultDir: string;
   includeMonitoring: boolean;
   includeService: boolean;
+  includeAi: boolean;
+  defaultAiMode: string;
 }): string {
-  const { repoUrl, tag, defaultDir, includeMonitoring, includeService } = options;
+  const { repoUrl, tag, defaultDir, includeMonitoring, includeService, includeAi, defaultAiMode } = options;
 
   return `#!/bin/bash
 # ============================================================
@@ -94,6 +102,7 @@ INSTALL_DIR="${defaultDir}"
 MONITORING=false
 SERVICE=false
 SKIP_DOCKER=false
+${includeAi ? `AI_MODE="${defaultAiMode}"` : ''}
 
 # ============================================================
 # Functions
@@ -160,7 +169,19 @@ while [[ $# -gt 0 ]]; do
             SERVICE=true
             shift
             ;;
-        --skip-docker)
+${includeAi ? `        --ai)
+            AI_MODE="cpu"
+            shift
+            ;;
+        --ai-gpu)
+            AI_MODE="gpu"
+            shift
+            ;;
+        --no-ai)
+            AI_MODE=""
+            shift
+            ;;
+` : ''}        --skip-docker)
             SKIP_DOCKER=true
             shift
             ;;
@@ -172,6 +193,10 @@ while [[ $# -gt 0 ]]; do
             echo "  --dir <ruta>       Directorio de instalacion"
             echo "  --monitoring       Incluir stack de monitoreo"
             echo "  --service          Instalar como servicio systemd"
+${includeAi ? `            echo "  --ai               IA local (Ollama) en CPU"
+            echo "  --ai-gpu           IA local (Ollama) en GPU NVIDIA"
+            echo "  --no-ai            Sin IA local"
+` : ''}
             echo "  --skip-docker      Solo descargar, no usar Docker"
             echo "  --help, -h         Mostrar esta ayuda"
             exit 0
@@ -258,6 +283,14 @@ if [ "$SKIP_DOCKER" = false ]; then
             MONITORING=true
         fi
     fi
+
+${includeAi ? `    if [ -z "$AI_MODE" ]; then
+        read -p "Activar IA local (Ollama)? [cpu/gpu/N]: " AI_ANSWER
+        case "$AI_ANSWER" in
+            cpu|CPU) AI_MODE="cpu" ;;
+            gpu|GPU) AI_MODE="gpu" ;;
+        esac
+    fi` : ''}
 
 ${includeService ? `    if [ "$SERVICE" = false ]; then
         read -p "Instalar como servicio systemd (auto-start)? [y/N]: " SVC_ANSWER
@@ -366,7 +399,21 @@ echo "  DB Password: $DB_PASSWORD"
 echo "  Admin: admin@openfactu.local / $ADMIN_PASSWORD"
 echo ""
 
+${includeAi ? `# ============================================================
+# IA local (Ollama)
 # ============================================================
+
+if [ -n "$AI_MODE" ] && [ "$SKIP_DOCKER" = false ]; then
+    mkdir -p storage/ollama
+    if [ "$AI_MODE" = "gpu" ]; then
+        echo "COMPOSE_PROFILES=ai-gpu" >> .env
+    else
+        echo "COMPOSE_PROFILES=ai" >> .env
+    fi
+    log_success "IA local activada ($AI_MODE) — Ollama se levantará con los servicios"
+fi
+
+` : ''}# ============================================================
 # Docker setup
 # ============================================================
 
@@ -479,6 +526,10 @@ if [ "$SKIP_DOCKER" = false ]; then
     echo "  URLs:"
     echo "    Web: http://localhost:8080"
     echo "    API: http://localhost:3000"
+${includeAi ? `    if [ -n "$AI_MODE" ]; then
+        echo "    Ollama: http://localhost:11434"
+        echo "    (descarga el modelo desde Ajustes → Empresa → IA)"
+    fi` : ''}
     echo ""
 fi
 `;

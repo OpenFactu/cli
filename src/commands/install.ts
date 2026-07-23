@@ -17,6 +17,12 @@ import {
   writeMonitoringConfigs,
 } from '../utils/monitoring';
 import {
+  AiMode,
+  applyAiEnv,
+  detectGpu,
+  ensureOllamaStorage,
+} from '../utils/ai';
+import {
   generatePassword,
   generateSlug,
   runPreflightChecks,
@@ -248,6 +254,9 @@ export function registerInstallCommand(program: Command) {
     .option('--service', 'Instalar como servicio systemd después de instalar')
     .option('--monitoring', 'Incluir stack de monitoreo (Grafana, Prometheus, etc.)')
     .option('--with-analytics', 'Incluir stack completo de analítica (Loki, cAdvisor, Node Exporter)')
+    .option('--ai', 'Activar IA local (Ollama) en CPU')
+    .option('--ai-gpu', 'Activar IA local (Ollama) en GPU NVIDIA')
+    .option('--ai-key <key>', 'Key de nube (fallback global AI_API_KEY)')
     .option('-y, --yes', 'Aceptar defaults sin preguntar (non-interactive)')
     .action(async (directory, opts) => {
       console.log();
@@ -760,6 +769,103 @@ export function registerInstallCommand(program: Command) {
           logStep(`Monitoreo configurado: ${monitoringServices.join(', ')}`, 'success');
         } else {
           includeMonitoring = false;
+        }
+
+        // 9b. IA — Ollama local (CPU/GPU) y/o key de nube (fallback global)
+        let aiMode: AiMode | null = null;
+        let aiApiKey: string | undefined;
+
+        if (installMode === 'full' || installMode === 'docker') {
+          if (opts.aiGpu) {
+            aiMode = 'gpu';
+          } else if (opts.ai) {
+            aiMode = 'cpu';
+          } else if (!nonInteractive) {
+            const { enableAi } = await inquirer.prompt([
+              {
+                type: 'confirm',
+                name: 'enableAi',
+                message: 'Activar asistente IA (Keiro)?',
+                default: false,
+              },
+            ]);
+            if (enableAi) {
+              const { aiOptions } = await inquirer.prompt([
+                {
+                  type: 'checkbox',
+                  name: 'aiOptions',
+                  message: 'Configuración de IA:',
+                  choices: [
+                    { name: 'IA local (Ollama) — modelos en tu servidor', value: 'local', checked: true },
+                    { name: 'Key de nube (fallback global, opcional)', value: 'cloud' },
+                  ],
+                },
+              ]);
+              const selected = aiOptions as string[];
+
+              if (selected.includes('local')) {
+                const gpu = detectGpu();
+                const { execMode } = await inquirer.prompt([
+                  {
+                    type: 'list',
+                    name: 'execMode',
+                    message: 'Ejecución de los modelos:',
+                    default: gpu ? 'gpu' : 'cpu',
+                    choices: [
+                      { name: `CPU ${chalk.dim('— compatible en cualquier máquina')}`, value: 'cpu' },
+                      {
+                        name: `GPU NVIDIA ${chalk.dim(gpu ? '(GPU detectada)' : '(requiere drivers NVIDIA + WSL2)')}`,
+                        value: 'gpu',
+                      },
+                    ],
+                  },
+                ]);
+                aiMode = execMode as AiMode;
+              }
+
+              if (selected.includes('cloud')) {
+                log.dim('  Lo normal es configurar la key por empresa en Ajustes → Empresa → IA.');
+                const { key } = await inquirer.prompt([
+                  { type: 'password', name: 'key', message: 'AI_API_KEY (fallback global):', mask: '*' },
+                ]);
+                aiApiKey = (key as string).trim() || undefined;
+              }
+            }
+          }
+        }
+
+        // --ai-key es válido también en modo non-interactive
+        if (opts.aiKey) aiApiKey = opts.aiKey;
+
+        if (aiMode || aiApiKey !== undefined) {
+          const aiSpinner = ora('Configurando IA...').start();
+          if (aiMode) ensureOllamaStorage(targetDir);
+          applyAiEnv(targetDir, { mode: aiMode ?? undefined, apiKey: aiApiKey });
+          aiSpinner.succeed(
+            aiMode
+              ? `IA local activada (${aiMode === 'gpu' ? 'GPU NVIDIA' : 'CPU'})`
+              : 'Key de nube configurada',
+          );
+          logStep(`IA configurada: local=${aiMode || 'no'}, cloudKey=${aiApiKey ? 'sí' : 'no'}`, 'success');
+
+          // Chequeo ligero del puerto de Ollama (11434) si hay IA local
+          if (aiMode && !nonInteractive) {
+            const ollamaBusy = (() => {
+              try {
+                return execSync(`lsof -i :11434 -sTCP:LISTEN 2>/dev/null | grep -v 'docker-pr' | grep -v 'COMMAND' || true`, { stdio: 'pipe' }).toString().trim().length > 0;
+              } catch {
+                return false;
+              }
+            })();
+            if (ollamaBusy) {
+              log.warn('Puerto 11434 (Ollama) ocupado');
+              const { newPort } = await inquirer.prompt([
+                { type: 'input', name: 'newPort', message: 'Puerto alternativo para Ollama:', default: '11435' },
+              ]);
+              applyAiEnv(targetDir, { mode: aiMode, ollamaPort: String(newPort).trim() || '11435' });
+              logStep(`Puerto de Ollama → ${newPort}`, 'info');
+            }
+          }
         }
 
         // Preguntar por servicio systemd (siempre, si es Linux)
@@ -1284,6 +1390,8 @@ export function registerInstallCommand(program: Command) {
         console.log(`  ${chalk.dim('Directorio:')} ${chalk.white(targetDir)}`);
         console.log(`  ${chalk.dim('Modo:')}       ${chalk.white(installMode)}`);
         if (includeMonitoring) console.log(`  ${chalk.dim('Monitoreo:')}  ${chalk.green(monitoringServices.join(', '))}`);
+        if (aiMode) console.log(`  ${chalk.dim('IA local:')}   ${chalk.green(aiMode === 'gpu' ? 'GPU NVIDIA' : 'CPU')} ${chalk.dim('→ http://localhost:11434')}`);
+        else if (aiApiKey) console.log(`  ${chalk.dim('IA:')}        ${chalk.green('key de nube (fallback)')}`);
         log.blank();
 
         logStep('Instalación completada exitosamente', 'success');
@@ -1297,6 +1405,10 @@ export function registerInstallCommand(program: Command) {
           log.dim('    openfactu deploy:status  — Ver estado de servicios');
           if (includeMonitoring) {
             log.dim('    openfactu monitoring     — Configurar monitoreo');
+          }
+          if (aiMode) {
+            log.dim('    openfactu ai:status      — Estado de la IA (Ollama)');
+            log.dim('    Descarga el modelo desde Ajustes → Empresa → IA');
           }
         } else {
           log.dim(`    ${dockerCmd} up -d         — Levantar con Docker`);

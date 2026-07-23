@@ -8,6 +8,7 @@ import path from 'path';
 import os from 'os';
 import { log } from '../utils/logger';
 import { generatePassword, getDockerComposeCommand } from '../utils/helpers';
+import { AiMode, applyAiEnv, ensureOllamaStorage } from '../utils/ai';
 
 const REPO_URL = 'https://github.com/OpenFactu/platform.git';
 
@@ -21,6 +22,9 @@ export function registerInstallQuickCommand(program: Command) {
     .option('--monitoring', 'Incluir monitoreo')
     .option('--analytics', 'Incluir analitica completa')
     .option('--service', 'Instalar como servicio systemd')
+    .option('--ai', 'Activar IA local (Ollama) en CPU')
+    .option('--ai-gpu', 'Activar IA local (Ollama) en GPU NVIDIA')
+    .option('--ai-key <key>', 'Key de nube (fallback global AI_API_KEY)')
     .option('--generate-env', 'Generar .env con credenciales seguras')
     .action(async (opts) => {
       console.log();
@@ -173,6 +177,17 @@ ADMIN_PASSWORD=${generatePassword(16)}
           }
         }
 
+        // IA local (Ollama) y/o key de nube (fallback global)
+        const aiMode: AiMode | null = opts.aiGpu ? 'gpu' : opts.ai ? 'cpu' : null;
+        if (aiMode || opts.aiKey) {
+          const aiSpinner = ora('Configurando IA...').start();
+          if (aiMode) ensureOllamaStorage(targetDir);
+          applyAiEnv(targetDir, { mode: aiMode ?? undefined, apiKey: opts.aiKey });
+          aiSpinner.succeed(
+            aiMode ? `IA local activada (${aiMode === 'gpu' ? 'GPU NVIDIA' : 'CPU'})` : 'Key de nube configurada',
+          );
+        }
+
         // Docker build and up
         if (opts.docker !== false) {
           const buildSpinner = ora('Construyendo contenedores...').start();
@@ -248,6 +263,7 @@ WantedBy=multi-user.target
         console.log(chalk.dim('  ────────────────────────────────────'));
         log.info(`Directorio: ${chalk.cyan(targetDir)}`);
         log.info(`Version: ${chalk.cyan(ref)}`);
+        if (aiMode) log.info(`IA local: ${chalk.cyan(aiMode === 'gpu' ? 'GPU NVIDIA' : 'CPU')} ${chalk.dim('→ http://localhost:11434')}`);
         log.blank();
         log.dim('  Comandos utiles:');
         log.dim(`    cd ${targetDir}`);

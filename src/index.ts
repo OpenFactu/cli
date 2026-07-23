@@ -8,6 +8,7 @@ import { registerUpdateCommand } from './commands/update';
 import { registerInstallCommand } from './commands/install';
 import { registerDeployCommand } from './commands/deploy';
 import { registerMonitoringCommand } from './commands/monitoring';
+import { registerAiCommand } from './commands/ai';
 import { registerServiceCommand } from './commands/service';
 import { registerUninstallCommand } from './commands/uninstall';
 import { registerBackupCommand } from './commands/backup';
@@ -22,7 +23,7 @@ export function createCLI() {
   program
     .name('openfactu')
     .description('CLI para gestionar OpenFactu')
-    .version('0.0.7');
+    .version('0.0.9');
 
   registerVersionCommand(program);
   registerMigrateCommand(program);
@@ -36,6 +37,7 @@ export function createCLI() {
   registerSyncPortsCommand(program);
   registerDeployCommand(program);
   registerMonitoringCommand(program);
+  registerAiCommand(program);
   registerServiceCommand(program);
   registerUninstallCommand(program);
   registerBackupCommand(program);

@@ -24,7 +24,7 @@ openfactu doctor               # Diagnostico del entorno
 
 | Comando | Descripcion |
 |---------|-------------|
-| `openfactu install [dir]` | Wizard completo: version, modo, Docker, contraseña BD, monitoreo (selección de servicios), servicio |
+| `openfactu install [dir]` | Wizard completo: version, modo, Docker, contraseña BD, monitoreo (selección de servicios), IA (Ollama CPU/GPU), servicio |
 | `openfactu install:quick` | Instalacion rapida non-interactive |
 | `openfactu install:script` | Generar script shell standalone para instalar sin CLI |
 | `openfactu update` | Actualiza sin perder datos |
@@ -40,6 +40,9 @@ openfactu install --mode full            # Modo: full, docker, minimal, download
 openfactu install --generate-env         # No preguntar: genera credenciales aleatorias
 openfactu install --monitoring           # Monitoreo: set basico (pgAdmin, Grafana, Prometheus, Portainer)
 openfactu install --with-analytics       # Monitoreo: set completo (+ Loki, Promtail, cAdvisor, Node Exporter)
+openfactu install --ai                   # IA local (Ollama) en CPU
+openfactu install --ai-gpu               # IA local (Ollama) en GPU NVIDIA
+openfactu install --ai-key <key>         # Key de nube (fallback global AI_API_KEY)
 openfactu install --service              # Instalar como servicio systemd
 openfactu install -y                     # Non-interactive, acepta defaults
 openfactu install --no-preflight         # Saltar chequeos previos
@@ -115,6 +118,35 @@ openfactu service install --restart always --healthcheck --with-monitoring
 openfactu monitoring --with-analytics        # Stack completo de analitica
 openfactu monitoring:generate --analytics    # Generar compose con todo
 ```
+
+### IA / Asistente Keiro
+
+OpenFactu incluye el asistente de IA **Keiro**. Hay dos vías, no excluyentes:
+
+- **Nube** (Anthropic, OpenAI, Google…): se configura **por empresa** desde la UI en
+  `Ajustes → Empresa → IA`. El CLI solo puede fijar una `AI_API_KEY` como **fallback global** opcional.
+- **Local (Ollama)**: servicio Docker que corre los modelos en tu propio servidor. El CLI lo activa
+  eligiendo **CPU** o **GPU NVIDIA**; los modelos se descargan luego desde la misma UI y persisten en
+  `./storage/ollama`.
+
+| Comando | Descripcion |
+|---------|-------------|
+| `openfactu ai` | Wizard: activar IA local (CPU/GPU) y/o key de nube |
+| `openfactu ai:up` | Levantar el servicio Ollama |
+| `openfactu ai:down` | Parar el servicio Ollama |
+| `openfactu ai:status` | Estado de la IA local |
+
+```bash
+openfactu ai              # Wizard interactivo (elige CPU o GPU)
+openfactu install --ai-gpu   # Activar IA local (GPU) durante la instalacion
+```
+
+> **CPU vs GPU:** la GPU (NVIDIA + drivers + WSL2/Docker Desktop) acelera mucho la inferencia; la CPU
+> funciona en cualquier maquina. El CLI **detecta** la GPU para sugerirte el modo, pero siempre eliges tu.
+> Internamente activa el perfil de Docker Compose `ai` (CPU) o `ai-gpu` (GPU) escribiendo
+> `COMPOSE_PROFILES` en el `.env`, de modo que Ollama arranca tambien con `deploy`, `service` y `rebuild`.
+>
+> **Modelos:** la instalacion **no** descarga ningun modelo; bajalo desde `Ajustes → Empresa → IA`.
 
 ### Backup y Restore
 

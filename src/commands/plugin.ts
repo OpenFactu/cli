@@ -644,8 +644,18 @@ export function registerPluginCommand(program: Command) {
       const chokidar = require('chokidar');
       const debounceTimers: Map<string, NodeJS.Timeout> = new Map();
 
+      // chokidar >= 4 elimino el soporte de globs en `ignored`: los patrones
+      // '**/.git/**' nunca casaban y el watcher acababa subiendo .git/ entero
+      // al servidor. Hay que darle un predicado.
+      const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.turbo', '.next']);
+      const isIgnored = (candidate: string) => {
+        const rel = path.relative(sourcePath, candidate);
+        if (!rel || rel.startsWith('..')) return false;
+        return rel.split(/[\\/]/).some((segment) => IGNORED_DIRS.has(segment));
+      };
+
       const watcher = chokidar.watch(sourcePath, {
-        ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**'],
+        ignored: isIgnored,
         ignoreInitial: true,
         persistent: true,
       });

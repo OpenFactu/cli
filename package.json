@@ -29,7 +29,6 @@
     "dotenv": "^16.0.0",
     "drizzle-orm": "^0.45.2",
     "inquirer": "^8.2.6",
-    "inquirer-autocomplete-prompt": "^2.0.1",
     "ora": "^5.4.1",
     "pg": "^8.13.0"
   },

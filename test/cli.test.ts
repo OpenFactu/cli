@@ -145,6 +145,16 @@ describe('CLI', () => {
     expect(cmd).toBeDefined();
   });
 
+  it('plugin tiene los subcomandos del sistema de plugins', () => {
+    const plugin = cli.commands.find((c) => c.name() === 'plugin')!;
+    expect(plugin.commands.map((c) => c.name()).sort()).toEqual([
+      'dev', 'install', 'link', 'list', 'migrations', 'pack', 'push', 'remove', 'unlink', 'watch',
+    ]);
+    expect(
+      plugin.commands.find((c) => c.name() === 'install')!.registeredArguments.map((a) => a.name()),
+    ).toEqual(['zip']);
+  });
+
   it('tiene al menos 25 comandos registrados', () => {
     expect(cli.commands.length).toBeGreaterThanOrEqual(25);
   });

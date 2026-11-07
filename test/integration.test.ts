@@ -120,4 +120,15 @@ describe('CLI Integration', () => {
       expect(output).toContain(cmd);
     }
   });
+
+  it('muestra los subcomandos del sistema de plugins', () => {
+    const output = execSync(`node ${cliPath} plugin --help`, { encoding: 'utf-8' });
+    expect(output).toContain('pack');
+    expect(output).toContain('install');
+    expect(output).toContain('migrations');
+    expect(output).not.toContain('search');
+    expect(output).not.toContain('update');
+    const install = execSync(`node ${cliPath} plugin install --help`, { encoding: 'utf-8' });
+    expect(install).toContain('<zip>');
+  });
 });

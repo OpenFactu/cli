@@ -39,10 +39,14 @@ function getSchema() {
 
 export function getPublicDb() {
   if (db) return db;
-  const config = loadConfig();
-  pool = new Pool({ connectionString: config.databaseUrl });
-  db = drizzle(pool, { schema: getSchema() });
+  db = drizzle(getPublicPool(), { schema: getSchema() });
   return db;
+}
+
+/** El mismo pool que getPublicDb; `disconnect` lo cierra. */
+export function getPublicPool(): Pool {
+  if (!pool) pool = new Pool({ connectionString: loadConfig().databaseUrl });
+  return pool;
 }
 
 export function getTenantDb(schemaName: string) {

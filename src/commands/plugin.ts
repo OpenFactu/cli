@@ -2,102 +2,71 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
 import Table from 'cli-table3';
-import inquirer from 'inquirer';
-import { execSync } from 'child_process';
-import https from 'https';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { getPublicDb, getAllTenants, disconnect, schema as getSchema, eq } from '../utils/db';
+import { getPublicPool, disconnect } from '../utils/db';
+import { loadConfig } from '../utils/config';
 import { log } from '../utils/logger';
-import { getPluginsDir } from '../utils/paths';
+import { getPluginsDir, getProjectRoot } from '../utils/paths';
+import {
+  runServerScript,
+  packArgs,
+  installTargetProblem,
+  devServerInvocation,
+} from '../utils/serverScripts';
+import {
+  readManifestId,
+  pluginFolderKind,
+  linkPluginFolder,
+  unlinkPluginFolder,
+  removalProblem,
+} from '../utils/pluginFolders';
+import {
+  readCatalog,
+  catalogRows,
+  devPinsOf,
+  readPluginMigrations,
+  migrationRows,
+} from '../utils/pluginCatalog';
+import {
+  collectPushFiles,
+  isPushable,
+  isPushableFile,
+  pushAuthHeaders,
+  postPush,
+  describePushResponse,
+} from '../utils/pluginPush';
 
-// Registrar el plugin de autocomplete
-const AutocompletePrompt = require('inquirer-autocomplete-prompt');
-inquirer.registerPrompt('autocomplete', AutocompletePrompt);
+const NO_MANIFEST = 'Falta un manifest.json v2 con su id: el servidor nombra la copia por él';
 
-function fetchJSON(url: string): Promise<any> {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'openfactu-cli' } }, (res) => {
-      let data = '';
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () => {
-        try { resolve(JSON.parse(data)); } catch { reject(new Error('Respuesta no valida')); }
-      });
-    }).on('error', reject);
-  });
+function printResponse(r: { ok: boolean; lines: string[] }) {
+  for (const line of r.lines) (r.ok ? log.success : log.error)(line);
 }
 
 export function registerPluginCommand(program: Command) {
-  const plugin = program
-    .command('plugin')
-    .description('Gestion de plugins');
+  const plugin = program.command('plugin').description('Gestion de plugins');
 
   // ── openfactu plugin list ──
   plugin
     .command('list')
-    .description('Lista plugins instalados')
+    .description('Lista los paquetes del catálogo, sus versiones y que empresas las tienen')
     .action(async () => {
-      const spinner = ora('Leyendo plugins...').start();
-
+      const spinner = ora('Leyendo el catálogo...').start();
       try {
-        const installed: string[] = [];
-        if (fs.existsSync(getPluginsDir())) {
-          const dirs = fs.readdirSync(getPluginsDir()).filter((d) =>
-            fs.statSync(path.join(getPluginsDir(), d)).isDirectory(),
+        const catalog = await readCatalog(getPublicPool());
+        if (catalog.packages.length === 0 && catalog.pins.length === 0) {
+          spinner.warn(
+            'No hay plugins en el catálogo: arranca el servidor de desarrollo o instala uno con openfactu plugin install <zip>',
           );
-          installed.push(...dirs);
-        }
-
-        if (installed.length === 0) {
-          spinner.warn('No hay plugins instalados');
           return;
         }
-
-        const publicDb = getPublicDb();
-        let tenantPlugins: any[] = [];
-        try {
-          tenantPlugins = await publicDb.select().from(getSchema().tenantPlugins);
-        } catch {}
-
-        const tenants = await getAllTenants();
-
-        spinner.succeed(`${installed.length} plugin(s) instalado(s)`);
-        log.blank();
-
+        spinner.stop();
         const table = new Table({
-          head: [
-            chalk.white('Plugin'),
-            chalk.white('Manifest'),
-            ...tenants.map((t: any) => chalk.white(t.name)),
-          ],
+          head: ['Paquete', 'Versión', 'Estado', 'Empresas'].map((h) => chalk.white(h)),
           style: { head: [], border: ['dim'] },
         });
-
-        for (const pluginId of installed) {
-          const manifestPath = path.join(getPluginsDir(), pluginId, 'manifest.json');
-          const hasManifest = fs.existsSync(manifestPath);
-          let manifest: any = null;
-          if (hasManifest) {
-            try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')); } catch {}
-          }
-
-          const row: string[] = [
-            chalk.bold(manifest?.name || pluginId),
-            hasManifest ? chalk.green('Si') : chalk.dim('No'),
-          ];
-
-          for (const tenant of tenants) {
-            const tp = tenantPlugins.find(
-              (r: any) => r.tenantId === tenant.id && r.pluginId === pluginId,
-            );
-            if (tp?.isActive) row.push(chalk.green('Activo'));
-            else if (tp) row.push(chalk.dim('Inactivo'));
-            else row.push(chalk.dim('-'));
-          }
-
-          table.push(row);
-        }
-
+        for (const row of catalogRows(catalog)) table.push(row);
         console.log(table.toString());
       } catch (err: any) {
         spinner.fail(err.message);
@@ -107,573 +76,266 @@ export function registerPluginCommand(program: Command) {
       }
     });
 
-  // ── openfactu plugin search ──
+  // ── openfactu plugin pack ──
   plugin
-    .command('search [query]')
-    .description('Busca plugins en el marketplace (interactivo)')
-    .action(async (query?: string) => {
-      const spinner = ora('Cargando marketplace...').start();
-
-      let repos: any[] = [];
+    .command('pack <carpeta> [salida]')
+    .description('Empaqueta un plugin en un zip determinista (lanza plugin:pack del servidor)')
+    .action(async (carpeta: string, salida?: string) => {
       try {
-        const data = await fetchJSON(
-          'https://api.github.com/search/repositories?q=topic:openfactu-plugin&sort=stars&order=desc&per_page=50',
-        );
-        repos = data.items || [];
+        const code = await runServerScript('plugin-pack', packArgs(carpeta, salida, process.cwd()));
+        if (code !== 0) process.exitCode = code;
       } catch (err: any) {
-        spinner.fail('No se pudo conectar al marketplace: ' + err.message);
-        return;
-      }
-
-      if (repos.length === 0) {
-        spinner.warn('No hay plugins en el marketplace');
-        return;
-      }
-
-      const installedDirs = fs.existsSync(getPluginsDir())
-        ? fs.readdirSync(getPluginsDir()).filter((d) => fs.statSync(path.join(getPluginsDir(), d)).isDirectory())
-        : [];
-
-      spinner.succeed(`${repos.length} plugin(s) en el marketplace`);
-      log.blank();
-
-      const { selected } = await inquirer.prompt([
-        {
-          type: 'autocomplete' as any,
-          name: 'selected',
-          message: 'Buscar plugin:',
-          source: (_answers: any, input: string) => {
-            const q = (input || '').toLowerCase();
-            return repos
-              .filter((r: any) =>
-                !q || r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q),
-              )
-              .map((r: any) => {
-                const installed = installedDirs.includes(r.name);
-                const status = installed ? chalk.green(' [instalado]') : '';
-                const stars = chalk.yellow(`★${r.stargazers_count}`);
-                return {
-                  name: `${chalk.bold(r.name)} ${chalk.dim('por ' + r.owner.login)} ${stars}${status}\n   ${chalk.dim(r.description || 'Sin descripcion')}`,
-                  value: r,
-                  short: r.name,
-                };
-              });
-          },
-          pageSize: 10,
-        },
-      ]);
-
-      const r = selected;
-      const isInstalled = installedDirs.includes(r.name);
-      const topics = (r.topics || []).filter((t: string) => t !== 'openfactu-plugin');
-
-      log.blank();
-      console.log(chalk.bold.white(`  ${r.name}`));
-      console.log(chalk.dim(`  por ${r.owner.login} · ★ ${r.stargazers_count} · ${r.language || 'TypeScript'}`));
-      if (r.description) console.log(`  ${r.description}`);
-      if (topics.length > 0) console.log(chalk.dim(`  Tags: ${topics.join(', ')}`));
-      console.log(chalk.dim(`  ${r.html_url}`));
-      log.blank();
-
-      if (isInstalled) {
-        log.success('Este plugin ya esta instalado');
-        const { action } = await inquirer.prompt([
-          {
-            type: 'list',
-            name: 'action',
-            message: 'Que quieres hacer?',
-            choices: [
-              { name: 'Actualizar', value: 'update' },
-              { name: 'Eliminar', value: 'remove' },
-              { name: 'Nada', value: 'none' },
-            ],
-          },
-        ]);
-
-        if (action === 'update') {
-          const upSpinner = ora('Actualizando...').start();
-          try {
-            execSync('git pull --ff-only', { cwd: path.join(getPluginsDir(), r.name), stdio: 'pipe' });
-            upSpinner.succeed('Plugin actualizado');
-          } catch {
-            upSpinner.warn('No se pudo actualizar');
-          }
-        } else if (action === 'remove') {
-          fs.rmSync(path.join(getPluginsDir(), r.name), { recursive: true, force: true });
-          log.success('Plugin eliminado');
-        }
-      } else {
-        const { install } = await inquirer.prompt([
-          { type: 'confirm', name: 'install', message: 'Instalar este plugin?', default: true },
-        ]);
-
-        if (install) {
-          const pluginsDir = getPluginsDir();
-          if (!fs.existsSync(pluginsDir)) fs.mkdirSync(pluginsDir, { recursive: true });
-
-          const cloneSpinner = ora('Descargando...').start();
-          try {
-            execSync(`git clone ${r.clone_url} "${path.join(pluginsDir, r.name)}"`, { stdio: 'pipe', timeout: 60000 });
-            cloneSpinner.succeed(`Plugin "${r.name}" instalado`);
-            log.dim('  Reinicia el servidor para cargarlo.');
-          } catch (err: any) {
-            cloneSpinner.fail('Error: ' + err.message);
-          }
-        }
+        log.error(err.message);
+        process.exitCode = 1;
       }
     });
 
   // ── openfactu plugin install ──
   plugin
-    .command('install <name>')
-    .description('Instala un plugin desde el marketplace')
-    .option('--repo <url>', 'URL del repositorio (si no es del marketplace)')
-    .action(async (name: string, opts: any) => {
-      const pluginsDir = getPluginsDir();
-      const targetDir = path.join(pluginsDir, name);
-
-      // Verificar si ya esta instalado
-      if (fs.existsSync(targetDir)) {
-        log.warn(`El plugin "${name}" ya esta instalado en ${targetDir}`);
-        log.dim('  Para actualizar: openfactu plugin update ' + name);
+    .command('install <zip>')
+    .description('Instala un zip hecho con plugin pack como una version (lanza plugin:install)')
+    .action(async (zip: string) => {
+      const problem = installTargetProblem(zip);
+      if (problem) {
+        log.error(problem);
+        process.exitCode = 1;
         return;
       }
-
-      let repoUrl = opts.repo;
-
-      if (!repoUrl) {
-        // Buscar en el marketplace
-        const spinner = ora(`Buscando "${name}" en el marketplace...`).start();
-        try {
-          const data = await fetchJSON(
-            'https://api.github.com/search/repositories?q=topic:openfactu-plugin+' + encodeURIComponent(name) + '&sort=stars&order=desc',
-          );
-
-          const match = (data.items || []).find((r: any) =>
-            r.name.toLowerCase() === name.toLowerCase(),
-          );
-
-          if (!match) {
-            // Buscar sin filtro exacto
-            const fuzzy = (data.items || []).find((r: any) =>
-              r.name.toLowerCase().includes(name.toLowerCase()),
-            );
-            if (fuzzy) {
-              repoUrl = fuzzy.clone_url;
-              spinner.succeed(`Encontrado: ${fuzzy.full_name}`);
-            } else {
-              spinner.fail(`Plugin "${name}" no encontrado en el marketplace`);
-              log.dim('  Usa --repo <url> para instalar desde un repositorio especifico');
-              return;
-            }
-          } else {
-            repoUrl = match.clone_url;
-            spinner.succeed(`Encontrado: ${match.full_name}`);
-          }
-        } catch (err: any) {
-          spinner.fail('Error buscando: ' + err.message);
-          return;
-        }
-      }
-
-      // Crear directorio de plugins si no existe
-      if (!fs.existsSync(pluginsDir)) {
-        fs.mkdirSync(pluginsDir, { recursive: true });
-      }
-
-      // Clonar
-      const cloneSpinner = ora('Descargando plugin...').start();
       try {
-        execSync(`git clone ${repoUrl} "${targetDir}"`, { stdio: 'pipe', timeout: 60000 });
-        cloneSpinner.succeed('Plugin descargado');
+        const code = await runServerScript('plugin-install', [path.resolve(zip)], {
+          env: { DATABASE_URL: loadConfig().databaseUrl },
+        });
+        if (code === 0) log.success('Actívalo en cada empresa desde /apps');
+        else process.exitCode = code;
       } catch (err: any) {
-        cloneSpinner.fail('Error al descargar: ' + err.message);
-        return;
+        log.error(err.message);
+        process.exitCode = 1;
       }
-
-      // Verificar estructura
-      const hasIndex = fs.existsSync(path.join(targetDir, 'index.ts')) || fs.existsSync(path.join(targetDir, 'index.js'));
-      const hasManifest = fs.existsSync(path.join(targetDir, 'manifest.json'));
-
-      log.blank();
-      log.success(`Plugin "${name}" instalado en ${targetDir}`);
-      log.info(`Punto de entrada: ${hasIndex ? chalk.green('Si') : chalk.yellow('No encontrado')}`);
-      log.info(`Manifest:         ${hasManifest ? chalk.green('Si') : chalk.dim('No')}`);
-      log.blank();
-      log.dim('  Reinicia el servidor para cargar el plugin.');
-      log.dim('  Activa el plugin por empresa desde la UI o API.');
     });
 
-  // ── openfactu plugin update ──
+  // ── openfactu plugin migrations ──
   plugin
-    .command('update [name]')
-    .description('Actualiza un plugin o todos')
-    .action(async (name?: string) => {
-      const pluginsDir = getPluginsDir();
+    .command('migrations <shortId>')
+    .description('Muestra, por empresa, las migraciones de un plugin ya aplicadas')
+    .action(async (shortId: string) => {
+      try {
+        const db = getPublicPool();
+        const catalog = await readCatalog(db);
+        const applied = await readPluginMigrations(db, catalog.tenants, shortId);
+        const table = new Table({
+          head: ['Empresa', 'Versión fijada', 'Estado', 'Migraciones', 'Suelo'].map((h) =>
+            chalk.white(h),
+          ),
+          style: { head: [], border: ['dim'] },
+        });
+        for (const row of migrationRows(catalog, shortId, applied)) table.push(row);
+        console.log(table.toString());
+      } catch (err: any) {
+        log.error(err.message);
+        process.exitCode = 1;
+      } finally {
+        await disconnect();
+      }
+    });
 
-      if (!fs.existsSync(pluginsDir)) {
-        log.warn('No hay plugins instalados');
+  // ── openfactu plugin remove / unlink ──
+  const removeOrUnlink = (op: 'remove' | 'unlink') => async (name: string) => {
+    try {
+      const pluginsDir = getPluginsDir();
+      const kind = pluginFolderKind(pluginsDir, name);
+      let pins: string[] = [];
+      if (kind === 'dev-copy' || kind === 'dev-link') {
+        pins = devPinsOf(await readCatalog(getPublicPool()), name);
+      }
+      const problem = removalProblem(kind, op, pins);
+      if (problem) {
+        log.error(problem);
+        process.exitCode = 1;
         return;
       }
-
-      const dirs = name
-        ? [name]
-        : fs.readdirSync(pluginsDir).filter((d) => fs.statSync(path.join(pluginsDir, d)).isDirectory());
-
-      let updated = 0;
-
-      for (const dir of dirs) {
-        const pluginPath = path.join(pluginsDir, dir);
-        const gitDir = path.join(pluginPath, '.git');
-
-        if (!fs.existsSync(gitDir)) {
-          log.dim(`  ${dir} — no es un repositorio git, omitiendo`);
-          continue;
-        }
-
-        const spinner = ora(`Actualizando ${dir}...`).start();
-        try {
-          execSync('git pull --ff-only', { cwd: pluginPath, stdio: 'pipe', timeout: 30000 });
-          const status = execSync('git log --oneline -1', { cwd: pluginPath }).toString().trim();
-          spinner.succeed(`${dir} — ${status}`);
-          updated++;
-        } catch (err: any) {
-          spinner.warn(`${dir} — no se pudo actualizar`);
-        }
-      }
-
-      log.blank();
-      if (updated > 0) {
-        log.success(`${updated} plugin(s) actualizado(s)`);
-        log.dim('  Reinicia el servidor para aplicar los cambios.');
+      const target = path.join(pluginsDir, name);
+      if (op === 'remove') {
+        fs.rmSync(target, { recursive: true, force: true });
+        log.success(`Copia de desarrollo "${name}" eliminada`);
       } else {
-        log.info('No hay actualizaciones');
+        unlinkPluginFolder(target);
+        log.success(`Enlace "${name}" eliminado`);
+        log.dim('  El directorio original no se ha tocado.');
       }
-    });
+    } catch (err: any) {
+      log.error(err.message);
+      process.exitCode = 1;
+    } finally {
+      await disconnect();
+    }
+  };
 
-  // ── openfactu plugin remove ──
   plugin
-    .command('remove <name>')
-    .description('Elimina un plugin instalado')
-    .action(async (name: string) => {
-      const targetDir = path.join(getPluginsDir(), name);
+    .command('remove <nombre>')
+    .description('Borra una copia de desarrollo de plugins/ (no un enlace)')
+    .action(removeOrUnlink('remove'));
 
-      if (!fs.existsSync(targetDir)) {
-        log.error(`Plugin "${name}" no encontrado`);
-        return;
-      }
-
-      const spinner = ora(`Eliminando ${name}...`).start();
-      try {
-        fs.rmSync(targetDir, { recursive: true, force: true });
-        spinner.succeed(`Plugin "${name}" eliminado`);
-        log.dim('  Reinicia el servidor para aplicar los cambios.');
-        log.dim('  Los datos del plugin (campos, tablas) se mantienen en la BD.');
-      } catch (err: any) {
-        spinner.fail('Error: ' + err.message);
-      }
-    });
+  plugin
+    .command('unlink <nombre>')
+    .description('Quita el enlace de una copia de desarrollo, sin tocar el repositorio enlazado')
+    .action(removeOrUnlink('unlink'));
 
   // ── openfactu plugin link ──
   plugin
-    .command('link [dir]')
-    .description('Enlaza un plugin externo a la carpeta de plugins de OpenFactu')
-    .action(async (dir?: string) => {
-      const pluginsDir = getPluginsDir();
-      const sourcePath = path.resolve(dir || process.cwd());
-
-      // Verificar que el directorio existe
-      if (!fs.existsSync(sourcePath)) {
-        log.error(`Directorio no encontrado: ${sourcePath}`);
-        return;
-      }
-
-      // Verificar que tiene index.ts o index.js
-      const hasIndex = fs.existsSync(path.join(sourcePath, 'index.ts')) || fs.existsSync(path.join(sourcePath, 'index.js'));
-      if (!hasIndex) {
-        log.warn('No se encontro index.ts ni index.js en el directorio');
-        log.dim('  Asegurate de que es un plugin valido de OpenFactu');
-      }
-
-      const pluginName = path.basename(sourcePath);
-      const linkPath = path.join(pluginsDir, pluginName);
-
-      // Verificar si ya existe
-      if (fs.existsSync(linkPath)) {
-        const stat = fs.lstatSync(linkPath);
-        if (stat.isSymbolicLink()) {
-          log.warn(`El enlace "${pluginName}" ya existe → ${fs.readlinkSync(linkPath)}`);
-          return;
-        }
-        log.error(`Ya existe un plugin "${pluginName}" (no es un symlink). Eliminalo primero.`);
-        return;
-      }
-
-      // Crear directorio de plugins si no existe
-      if (!fs.existsSync(pluginsDir)) {
-        fs.mkdirSync(pluginsDir, { recursive: true });
-      }
-
-      // Crear symlink
+    .command('link [carpeta]')
+    .description('Enlaza un plugin externo en plugins/, con el id de su manifiesto como nombre')
+    .action(async (carpeta?: string) => {
       try {
-        fs.symlinkSync(sourcePath, linkPath, 'dir');
-        log.success(`Plugin enlazado: ${chalk.bold(pluginName)}`);
-        log.dim(`  ${sourcePath} → ${linkPath}`);
-        log.blank();
-        log.dim('  Ahora puedes desarrollar el plugin desde su carpeta original.');
-        log.dim('  Los cambios se detectan automaticamente con el watcher.');
-        log.dim('  Para arrancar: openfactu plugin dev ' + pluginName);
+        const { name, linkPath } = linkPluginFolder(
+          path.resolve(carpeta || process.cwd()),
+          getPluginsDir(),
+        );
+        log.success(`Plugin enlazado: ${chalk.bold(name)}`);
+        log.dim(`  ${linkPath}`);
+        log.warn(
+          'Solo se carga con NODE_ENV=development. En producción: openfactu plugin pack y openfactu plugin install',
+        );
+        log.dim('  Para arrancar: openfactu plugin dev ' + name);
       } catch (err: any) {
-        log.error('Error al crear enlace: ' + err.message);
-        log.dim('  En Windows ejecuta como administrador');
+        log.error(err.message);
+        process.exitCode = 1;
       }
-    });
-
-  // ── openfactu plugin unlink ──
-  plugin
-    .command('unlink <name>')
-    .description('Elimina el enlace de un plugin externo')
-    .action(async (name: string) => {
-      const linkPath = path.join(getPluginsDir(), name);
-
-      if (!fs.existsSync(linkPath)) {
-        log.error(`Plugin "${name}" no encontrado`);
-        return;
-      }
-
-      const stat = fs.lstatSync(linkPath);
-      if (!stat.isSymbolicLink()) {
-        log.error(`"${name}" no es un enlace simbolico. Usa 'plugin remove' para eliminarlo.`);
-        return;
-      }
-
-      fs.unlinkSync(linkPath);
-      log.success(`Enlace "${name}" eliminado`);
-      log.dim('  El directorio original no se ha tocado.');
     });
 
   // ── openfactu plugin push ──
   plugin
-    .command('push [dir]')
-    .description('Sube un plugin a un servidor OpenFactu remoto')
+    .command('push [carpeta]')
+    .description('Sube un plugin a un servidor de desarrollo remoto')
     .requiredOption('-s, --server <url>', 'URL del servidor (ej: http://192.168.1.100:3000)')
     .option('-t, --token <token>', 'Token JWT de admin')
     .option('--client-id <id>', 'Client ID de la dev key (ej: ofk_...)')
     .option('--client-secret <secret>', 'Client Secret de la dev key (ej: ofs_...)')
-    .action(async (dir: string | undefined, opts: any) => {
-      // Validar autenticacion
-      if (!opts.token && (!opts.clientId || !opts.clientSecret)) {
+    .action(async (carpeta: string | undefined, opts: any) => {
+      const headers = pushAuthHeaders(opts);
+      if (!headers) {
         log.error('Necesitas autenticarte con --token o --client-id + --client-secret');
         log.dim('  Genera una dev key desde la UI: Plugins → Desarrollo → Generar API Key');
+        process.exitCode = 1;
         return;
       }
-
-      const sourcePath = path.resolve(dir || process.cwd());
-
-      if (!fs.existsSync(sourcePath)) {
-        log.error(`Directorio no encontrado: ${sourcePath}`);
+      const source = path.resolve(carpeta || process.cwd());
+      if (!fs.existsSync(source)) {
+        log.error(`Directorio no encontrado: ${source}`);
+        process.exitCode = 1;
         return;
       }
-
-      const pluginName = path.basename(sourcePath);
-      const hasIndex = fs.existsSync(path.join(sourcePath, 'index.ts')) || fs.existsSync(path.join(sourcePath, 'index.js'));
-
-      if (!hasIndex) {
-        log.warn('No se encontro index.ts ni index.js. Seguro que es un plugin?');
+      const name = readManifestId(source);
+      if (!name) {
+        log.error(NO_MANIFEST);
+        process.exitCode = 1;
+        return;
       }
-
-      log.info(`Plugin: ${chalk.bold(pluginName)}`);
+      log.info(`Plugin: ${chalk.bold(name)}`);
       log.info(`Servidor: ${chalk.dim(opts.server)}`);
-      log.blank();
-
-      // Recoger todos los archivos del plugin
       const spinner = ora('Leyendo archivos...').start();
-      const files: Array<{ path: string; content: string }> = [];
-
-      function readDir(dirPath: string, basePath: string) {
-        const entries = fs.readdirSync(dirPath);
-        for (const entry of entries) {
-          if (entry === 'node_modules' || entry === '.git' || entry === 'dist') continue;
-          const fullPath = path.join(dirPath, entry);
-          const relativePath = path.relative(basePath, fullPath);
-          const stat = fs.statSync(fullPath);
-          if (stat.isDirectory()) {
-            readDir(fullPath, basePath);
-          } else {
-            files.push({
-              path: relativePath,
-              content: fs.readFileSync(fullPath).toString('base64'),
-            });
-          }
-        }
-      }
-
-      readDir(sourcePath, sourcePath);
-      spinner.succeed(`${files.length} archivo(s) encontrado(s)`);
-
-      // Enviar al servidor
-      const pushSpinner = ora('Subiendo al servidor...').start();
       try {
-        const url = `${opts.server}/api/plugins/${pluginName}/push`;
-        const response = await new Promise<any>((resolve, reject) => {
-          const data = JSON.stringify({ files });
-          const urlObj = new (require('url').URL)(url);
-          const http = urlObj.protocol === 'https:' ? require('https') : require('http');
-
-          const req = http.request({
-            hostname: urlObj.hostname,
-            port: urlObj.port,
-            path: urlObj.pathname,
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(data),
-              ...(opts.token
-                ? { 'Authorization': `Bearer ${opts.token}` }
-                : { 'X-Client-Id': opts.clientId, 'X-Client-Secret': opts.clientSecret }
-              ),
-            },
-          }, (res: any) => {
-            let body = '';
-            res.on('data', (chunk: string) => body += chunk);
-            res.on('end', () => {
-              try { resolve({ status: res.statusCode, body: JSON.parse(body) }); }
-              catch { resolve({ status: res.statusCode, body }); }
-            });
-          });
-
-          req.on('error', reject);
-          req.write(data);
-          req.end();
-        });
-
-        if (response.status === 200 && response.body?.success) {
-          pushSpinner.succeed('Plugin subido correctamente');
-          if (response.body.reloaded) {
-            log.success('Plugin recargado automaticamente en el servidor');
-          } else {
-            log.info('Reinicia el servidor remoto para cargar el plugin');
-          }
-        } else if (response.status === 403 || response.status === 401) {
-          pushSpinner.fail('No autorizado. Verifica el token de admin.');
-        } else {
-          pushSpinner.fail(`Error: ${response.body?.error || response.status}`);
-        }
+        const files = collectPushFiles(source);
+        spinner.text = `Subiendo ${files.length} archivo(s)...`;
+        const res = await postPush(opts.server, name, files, headers);
+        const out = describePushResponse(res.status, res.body, name);
+        spinner.stop();
+        printResponse(out);
+        if (!out.ok) process.exitCode = 1;
       } catch (err: any) {
-        pushSpinner.fail('Error de conexion: ' + err.message);
+        spinner.fail('Error: ' + err.message);
+        process.exitCode = 1;
       }
     });
 
   // ── openfactu plugin watch ──
   plugin
-    .command('watch [dir]')
+    .command('watch [carpeta]')
     .description('Vigila cambios en un plugin y los sube automaticamente al servidor')
     .requiredOption('-s, --server <url>', 'URL del servidor')
     .option('-t, --token <token>', 'Token JWT de admin')
     .option('--client-id <id>', 'Client ID de la dev key')
     .option('--client-secret <secret>', 'Client Secret de la dev key')
-    .action(async (dir: string | undefined, opts: any) => {
-      if (!opts.token && (!opts.clientId || !opts.clientSecret)) {
+    .action(async (carpeta: string | undefined, opts: any) => {
+      const headers = pushAuthHeaders(opts);
+      if (!headers) {
         log.error('Necesitas --token o --client-id + --client-secret');
+        process.exitCode = 1;
+        return;
+      }
+      const source = path.resolve(carpeta || process.cwd());
+      if (!fs.existsSync(source)) {
+        log.error(`Directorio no encontrado: ${source}`);
+        process.exitCode = 1;
+        return;
+      }
+      const name = readManifestId(source);
+      if (!name) {
+        log.error(NO_MANIFEST);
+        process.exitCode = 1;
         return;
       }
 
-      const sourcePath = path.resolve(dir || process.cwd());
-      if (!fs.existsSync(sourcePath)) {
-        log.error(`Directorio no encontrado: ${sourcePath}`);
-        return;
-      }
-
-      const pluginName = path.basename(sourcePath);
-      log.info(`Vigilando: ${chalk.bold(pluginName)}`);
+      log.info(`Vigilando: ${chalk.bold(name)}`);
       log.info(`Servidor:  ${chalk.dim(opts.server)}`);
       log.blank();
       log.dim('  Guardando cualquier archivo se subira automaticamente al servidor.');
       log.dim('  Ctrl+C para parar.');
       log.blank();
 
-      const authHeaders: Record<string, string> = opts.token
-        ? { 'Authorization': `Bearer ${opts.token}` }
-        : { 'X-Client-Id': opts.clientId, 'X-Client-Secret': opts.clientSecret };
+      // La misma regla que collectPushFiles (isPushable); fuera de la carpeta no se mira.
+      const isIgnored = (candidate: string) => {
+        const rel = path.relative(source, candidate);
+        if (!rel || rel === '..' || rel.startsWith('..' + path.sep)) return false;
+        return !isPushable(rel);
+      };
 
-      // Funcion para subir un archivo al servidor
       const pushFile = async (filePath: string) => {
-        // Ignorar archivos temporales del editor
-        if (filePath.includes('.tmp') || filePath.endsWith('~') || filePath.includes('.swp') || filePath.includes('.swx')) return;
-        if (!fs.existsSync(filePath)) return;
-
-        const relativePath = path.relative(sourcePath, filePath);
-        const content = fs.readFileSync(filePath).toString('base64');
-
+        // La regla de push: sin lo oculto ni node_modules, y sin seguir enlaces.
+        if (!isPushableFile(source, filePath)) return;
+        const rel = path.relative(source, filePath).split(path.sep).join('/');
         try {
-          const data = JSON.stringify({ files: [{ path: relativePath, content }] });
-          const urlObj = new (require('url').URL)(`${opts.server}/api/plugins/${pluginName}/push`);
-          const http = urlObj.protocol === 'https:' ? require('https') : require('http');
-
-          await new Promise<void>((resolve, reject) => {
-            const req = http.request({
-              hostname: urlObj.hostname,
-              port: urlObj.port,
-              path: urlObj.pathname,
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(data),
-                ...authHeaders,
+          const res = await postPush(
+            opts.server,
+            name,
+            [
+              {
+                path: rel,
+                content: fs.readFileSync(filePath).toString('base64'),
               },
-            }, (res: any) => {
-              let body = '';
-              res.on('data', (chunk: string) => body += chunk);
-              res.on('end', () => {
-                if (res.statusCode === 200) resolve();
-                else reject(new Error(body));
-              });
-            });
-            req.on('error', reject);
-            req.write(data);
-            req.end();
-          });
-
-          log.success(`${chalk.dim(relativePath)} → subido y recargado`);
+            ],
+            headers,
+          );
+          const out = describePushResponse(res.status, res.body, name);
+          for (const line of out.lines) (out.ok ? log.success : log.error)(`${rel} → ${line}`);
         } catch (err: any) {
-          log.error(`${relativePath} → ${err.message}`);
+          log.error(`${rel} → ${err.message}`);
         }
       };
 
-      // Watcher
       const chokidar = require('chokidar');
-      const debounceTimers: Map<string, NodeJS.Timeout> = new Map();
-
-      // chokidar >= 4 elimino el soporte de globs en `ignored`: los patrones
-      // '**/.git/**' nunca casaban y el watcher acababa subiendo .git/ entero
-      // al servidor. Hay que darle un predicado.
-      const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.turbo', '.next']);
-      const isIgnored = (candidate: string) => {
-        const rel = path.relative(sourcePath, candidate);
-        if (!rel || rel.startsWith('..')) return false;
-        return rel.split(/[\\/]/).some((segment) => IGNORED_DIRS.has(segment));
-      };
-
-      const watcher = chokidar.watch(sourcePath, {
+      const timers: Map<string, NodeJS.Timeout> = new Map();
+      // chokidar >= 4 no admite globs en `ignored`: hace falta un predicado.
+      const watcher = chokidar.watch(source, {
         ignored: isIgnored,
         ignoreInitial: true,
         persistent: true,
+        // Un enlace no se vigila por dentro; `pushFile` tampoco lo sube (`isPushableFile`).
+        followSymlinks: false,
       });
-
       const handleChange = (filePath: string) => {
-        const existing = debounceTimers.get(filePath);
+        const existing = timers.get(filePath);
         if (existing) clearTimeout(existing);
-
-        debounceTimers.set(filePath, setTimeout(() => {
-          debounceTimers.delete(filePath);
-          pushFile(filePath);
-        }, 300));
+        timers.set(
+          filePath,
+          setTimeout(() => {
+            timers.delete(filePath);
+            void pushFile(filePath);
+          }, 300),
+        );
       };
-
       watcher.on('change', handleChange);
       watcher.on('add', handleChange);
 
-      // Mantener el proceso vivo
       process.on('SIGINT', () => {
         watcher.close();
         log.blank();
@@ -684,18 +346,18 @@ export function registerPluginCommand(program: Command) {
 
   // ── openfactu plugin dev ──
   plugin
-    .command('dev [name]')
+    .command('dev [nombre]')
     .description('Arranca el servidor en modo desarrollo para plugins')
-    .action(async (name?: string) => {
+    .action(async (nombre?: string) => {
       const pluginsDir = getPluginsDir();
-
-      if (name) {
-        const pluginPath = path.join(pluginsDir, name);
-        if (!fs.existsSync(pluginPath)) {
-          log.error(`Plugin "${name}" no encontrado en ${pluginsDir}`);
+      if (nombre) {
+        const kind = pluginFolderKind(pluginsDir, nombre);
+        if (kind !== 'dev-copy' && kind !== 'dev-link') {
+          log.error(`${nombre} no es una copia de desarrollo de plugins/`);
+          process.exitCode = 1;
           return;
         }
-        log.info(`Modo desarrollo para plugin: ${chalk.bold(name)}`);
+        log.info(`Modo desarrollo para plugin: ${chalk.bold(nombre)}`);
       } else {
         log.info('Modo desarrollo para todos los plugins');
       }
@@ -705,24 +367,27 @@ export function registerPluginCommand(program: Command) {
       log.dim('  Los componentes UI se actualizan en el browser sin refrescar.');
       log.blank();
 
-      const { getProjectRoot } = require('../utils/paths');
       const root = getProjectRoot();
-
+      const inv = devServerInvocation(process.platform);
       try {
-        const child = require('child_process').spawn('npm', ['run', 'dev:server'], {
+        const child = spawn(inv.command, inv.args, {
           cwd: root,
           env: { ...process.env, NODE_ENV: 'development' },
           stdio: ['inherit', 'pipe', 'pipe'],
+          shell: inv.shell,
         });
 
         child.stdout.on('data', (data: Buffer) => {
           const line = data.toString().trim();
           if (!line) return;
-
-          // Resaltar logs del plugin
-          if (name && line.includes(name)) {
+          if (nombre && line.includes(nombre)) {
             console.log(chalk.cyan(line));
-          } else if (line.includes('[Plugins]') || line.includes('[PluginWatcher]') || line.includes('[DevSocket]') || line.includes('[HookManager]')) {
+          } else if (
+            line.includes('[Plugins]') ||
+            line.includes('[PluginWatcher]') ||
+            line.includes('[DevSocket]') ||
+            line.includes('[HookManager]')
+          ) {
             console.log(chalk.yellow(line));
           } else {
             console.log(chalk.dim(line));
@@ -731,8 +396,7 @@ export function registerPluginCommand(program: Command) {
 
         child.stderr.on('data', (data: Buffer) => {
           const line = data.toString().trim();
-          if (!line) return;
-          console.log(chalk.red(line));
+          if (line) console.log(chalk.red(line));
         });
 
         child.on('close', (code: number) => {
@@ -741,16 +405,17 @@ export function registerPluginCommand(program: Command) {
             log.info('Servidor detenido');
           } else {
             log.error(`Servidor terminado con codigo ${code}`);
+            process.exitCode = 1;
           }
         });
 
-        // Capturar Ctrl+C
         process.on('SIGINT', () => {
           child.kill('SIGINT');
         });
       } catch (err: any) {
         log.error('Error al arrancar: ' + err.message);
         log.dim(`  Ejecuta manualmente: cd ${root} && npm run dev:server`);
+        process.exitCode = 1;
       }
     });
 }

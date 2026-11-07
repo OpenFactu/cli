@@ -195,16 +195,38 @@ openfactu doctor --json   # Salida en JSON para scripts
 
 | Comando | Descripcion |
 |---------|-------------|
-| `openfactu plugin list` | Lista plugins instalados con estado por tenant |
-| `openfactu plugin search` | Busca en el marketplace (interactivo) |
-| `openfactu plugin install <nombre>` | Descarga e instala del marketplace |
-| `openfactu plugin update [nombre]` | Actualiza uno o todos |
-| `openfactu plugin remove <nombre>` | Elimina un plugin |
-| `openfactu plugin link [dir]` | Enlaza un plugin externo (symlink) |
-| `openfactu plugin unlink <nombre>` | Quita el enlace |
-| `openfactu plugin push [dir]` | Sube un plugin a un servidor remoto |
-| `openfactu plugin watch [dir]` | Auto-sync al guardar (desarrollo remoto) |
-| `openfactu plugin dev [nombre]` | Servidor en modo desarrollo con hot reload |
+| `openfactu plugin list` | Paquetes del catalogo, sus versiones y que empresas las tienen (activa, inactiva, bloqueada) |
+| `openfactu plugin pack <carpeta> [salida]` | Empaqueta un plugin en un zip determinista (lanza `plugin:pack` del servidor) |
+| `openfactu plugin install <zip>` | Instala el zip como una version (lanza `plugin:install`); no activa nada |
+| `openfactu plugin migrations <shortId>` | Migraciones aplicadas por empresa, version fijada y suelo (`minSchema`) |
+| `openfactu plugin remove <nombre>` | Borra una copia de desarrollo de `plugins/` (no un enlace) |
+| `openfactu plugin link [carpeta]` | Enlaza un plugin externo en `plugins/` (junction en Windows), con el `id` del manifiesto como nombre |
+| `openfactu plugin unlink <nombre>` | Quita el enlace sin tocar el repositorio enlazado |
+| `openfactu plugin push [carpeta]` | Sube un plugin a un servidor con `NODE_ENV=development` |
+| `openfactu plugin watch [carpeta]` | Sube cada fichero al guardarlo (desarrollo remoto) |
+| `openfactu plugin dev [nombre]` | Servidor en modo desarrollo con recarga en caliente |
+
+**Instalar un plugin** (produccion):
+
+```bash
+openfactu plugin pack ./mi-plugin            # deja plugin-<id>-<version>.zip en el directorio actual
+openfactu plugin install ./plugin-mi-plugin-1.0.0.zip
+# despues, cada empresa lo activa en /apps
+```
+
+En Docker, el zip se instala dentro del contenedor: `docker compose exec server node dist/scripts/plugin-install.js <zip>`.
+
+**Desarrollar un plugin**:
+
+```bash
+openfactu plugin link ./mi-plugin            # plugins/<id> -> tu carpeta
+openfactu plugin dev mi-plugin               # servidor con NODE_ENV=development
+# o, contra un servidor remoto de desarrollo:
+openfactu plugin push ./mi-plugin --server http://host:3000 --client-id ofk_... --client-secret ofs_...
+openfactu plugin watch ./mi-plugin --server http://host:3000 --client-id ofk_... --client-secret ofs_...
+```
+
+La carpeta enlazada o subida se nombra por el `id` de su `manifest.json` (v2), no por el nombre de la carpeta. `push` y `watch` no suben `node_modules` ni ficheros ocultos, ni siguen enlaces (simbólicos o junctions) a ficheros o carpetas. Instalar, actualizar y buscar desde GitHub, y desinstalar versiones, llegan en la fase 3.
 
 ### Otros
 
@@ -266,7 +288,7 @@ openfactu service install --restart always --healthcheck --healthcheck-interval 
 
 ```bash
 # Desde otro ordenador, sube tu plugin automaticamente al guardar
-openfactu plugin watch \
+openfactu plugin watch ./mi-plugin \
   --server http://mi-servidor:3000 \
   --client-id ofk_... \
   --client-secret ofs_...

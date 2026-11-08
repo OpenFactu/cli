@@ -8,6 +8,7 @@ import {
   runServerScript,
   packArgs,
   installTargetProblem,
+  parseRepoTarget,
   devServerInvocation,
 } from '../src/utils/serverScripts';
 import {
@@ -122,13 +123,47 @@ describe('scripts del servidor', () => {
       path.resolve('/w', 'out/p.zip'),
     ]);
   });
-  it('install solo acepta un zip que existe', () => {
+  it('install acepta un zip que existe', () => {
     const zip = path.join(write(tmp(), { 'p.zip': 'x' }), 'p.zip');
     expect(installTargetProblem(zip)).toBeNull();
-    expect(installTargetProblem('acme/etiquetas')).toBe(
-      'Instalar desde GitHub llega en la fase 3: de momento, un zip hecho con openfactu plugin pack',
-    );
     expect(installTargetProblem(path.join(tmp(), 'no.zip'))).toMatch(/^No existe el fichero /);
+  });
+  it('install admite un zip o un repositorio de GitHub', () => {
+    expect(installTargetProblem('acme/etiquetas')).toBeNull();
+    expect(installTargetProblem('acme/etiquetas@v1.3.0')).toBeNull();
+    expect(parseRepoTarget('Acme/Etiquetas@v1.3.0')).toEqual({
+      repo: 'acme/etiquetas',
+      tag: 'v1.3.0',
+    });
+    expect(parseRepoTarget('acme/etiquetas')).toEqual({ repo: 'acme/etiquetas', tag: null });
+    for (const bad of ['acme', 'acme/..', 'a/b/c', 'https://github.com/acme/x', 'acme/x@']) {
+      expect(parseRepoTarget(bad)).toBeNull();
+    }
+    expect(installTargetProblem('acme')).toBe(
+      'Indica un zip hecho con openfactu plugin pack o un repositorio owner/repo[@tag]',
+    );
+    expect(installTargetProblem('no-existe.zip')).toMatch(/^No existe el fichero /);
+  });
+  it('cada subcomando lanza su script con sus argumentos', () => {
+    const dir = write(
+      tmp(),
+      Object.fromEntries(
+        ['install', 'releases', 'uninstall', 'trust', 'catalog'].map((n) => [
+          `src/scripts/plugin-${n}.ts`,
+          '',
+        ]),
+      ),
+    );
+    const tail = (s: any, a: string[], n: number) => serverScriptInvocation(s, a, dir).args.slice(-n);
+    expect(tail('plugin-uninstall', ['abcd1234', '1.0.0-aaaaaaaa'], 2)).toEqual(['abcd1234', '1.0.0-aaaaaaaa']);
+    expect(tail('plugin-trust', ['abcd1234', '1.0.0-aaaaaaaa'], 2)).toEqual(['abcd1234', '1.0.0-aaaaaaaa']);
+    expect(tail('plugin-releases', ['acme/etiquetas'], 1)).toEqual(['acme/etiquetas']);
+    expect(tail('plugin-install', ['acme/etiquetas@v1.3.0'], 1)).toEqual(['acme/etiquetas@v1.3.0']);
+    for (const s of ['plugin-releases', 'plugin-uninstall', 'plugin-trust', 'plugin-catalog'] as const) {
+      expect(
+        serverScriptInvocation(s, [], dir).args.some((a) => a.endsWith(`${s}.ts`) || a.endsWith(`${s}.js`)),
+      ).toBe(true);
+    }
   });
   it('npm en Windows va por la consola', () => {
     expect(devServerInvocation('win32')).toEqual({
@@ -200,7 +235,7 @@ describe('carpetas de plugins', () => {
       'No es un enlace: bórralo con openfactu plugin remove',
     );
     expect(removalProblem('store', 'remove', [])).toBe(
-      'Las versiones instaladas no se borran a mano: desinstalar llega en la fase 3',
+      'Las versiones instaladas no se borran a mano: usa openfactu plugin uninstall <shortId> <clave>',
     );
     expect(removalProblem('other', 'remove', [])).toBe('No es una copia de desarrollo de plugins/');
     expect(removalProblem('missing', 'remove', [])).toBe('No existe en plugins/');

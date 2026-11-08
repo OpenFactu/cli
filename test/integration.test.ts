@@ -127,8 +127,11 @@ describe('CLI Integration', () => {
     expect(output).toContain('install');
     expect(output).toContain('migrations');
     expect(output).not.toContain('search');
-    expect(output).not.toContain('update');
+    for (const n of ['releases', 'update', 'uninstall', 'trust', 'catalog']) {
+      expect(output).toContain(n);
+    }
+    expect(output).not.toMatch(/fase 3/);
     const install = execSync(`node ${cliPath} plugin install --help`, { encoding: 'utf-8' });
-    expect(install).toContain('<zip>');
+    expect(install).toContain('<destino>');
   });
 });

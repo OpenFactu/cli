@@ -3,7 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import { getServerDir } from './paths';
 
-export type ServerScript = 'plugin-pack' | 'plugin-install';
+export type ServerScript =
+  | 'plugin-pack'
+  | 'plugin-install'
+  | 'plugin-releases'
+  | 'plugin-uninstall'
+  | 'plugin-trust'
+  | 'plugin-catalog';
 export interface ScriptInvocation {
   command: string;
   args: string[];
@@ -57,11 +63,36 @@ export function packArgs(dir: string, out: string | undefined, cwd: string): str
   return [path.resolve(cwd, dir), path.resolve(cwd, out ?? '.')];
 }
 
-/** null si es un zip que existe; si no, por qué no se instala. */
+const OWNER_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
+const REPO_RE = /^[a-z0-9._-]{1,100}$/;
+
+/** `owner/repo` en minúsculas, o null: la misma regla que `parseRepo` del servidor. */
+export function parseRepoName(input: string): string | null {
+  const parts = input.trim().toLowerCase().split('/');
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!OWNER_RE.test(owner) || owner.endsWith('-')) return null;
+  if (!REPO_RE.test(repo) || repo === '.' || repo === '..') return null;
+  return `${owner}/${repo}`;
+}
+
+/** `owner/repo` u `owner/repo@tag` (la tag no se toca); null si no lo es. */
+export function parseRepoTarget(target: string): { repo: string; tag: string | null } | null {
+  if (/\.zip$/i.test(target)) return null;
+  const at = target.indexOf('@');
+  const repo = parseRepoName(at < 0 ? target : target.slice(0, at));
+  if (!repo) return null;
+  if (at < 0) return { repo, tag: null };
+  const tag = target.slice(at + 1);
+  return tag && !/[\s@]/.test(tag) ? { repo, tag } : null;
+}
+
+/** null si es un zip que existe o un repositorio de GitHub; si no, por qué no se instala. */
 export function installTargetProblem(target: string): string | null {
+  if (parseRepoTarget(target)) return null;
   const resolved = path.resolve(target);
   if (!resolved.toLowerCase().endsWith('.zip')) {
-    return 'Instalar desde GitHub llega en la fase 3: de momento, un zip hecho con openfactu plugin pack';
+    return 'Indica un zip hecho con openfactu plugin pack o un repositorio owner/repo[@tag]';
   }
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
     return `No existe el fichero ${resolved}`;

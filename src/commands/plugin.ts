@@ -13,6 +13,7 @@ import {
   runServerScript,
   packArgs,
   installTargetProblem,
+  parseRepoTarget,
   devServerInvocation,
 } from '../utils/serverScripts';
 import {
@@ -57,7 +58,7 @@ export function registerPluginCommand(program: Command) {
         const catalog = await readCatalog(getPublicPool());
         if (catalog.packages.length === 0 && catalog.pins.length === 0) {
           spinner.warn(
-            'No hay plugins en el catálogo: arranca el servidor de desarrollo o instala uno con openfactu plugin install <zip>',
+            'No hay plugins en el catálogo: arranca el servidor de desarrollo o instala uno con openfactu plugin install <zip | owner/repo>',
           );
           return;
         }
@@ -92,21 +93,124 @@ export function registerPluginCommand(program: Command) {
 
   // ── openfactu plugin install ──
   plugin
-    .command('install <zip>')
-    .description('Instala un zip hecho con plugin pack como una version (lanza plugin:install)')
-    .action(async (zip: string) => {
-      const problem = installTargetProblem(zip);
+    .command('install <destino>')
+    .description(
+      'Instala un zip hecho con plugin pack o la release de un repositorio de GitHub (owner/repo[@tag]); no activa nada',
+    )
+    .action(async (destino: string) => {
+      const problem = installTargetProblem(destino);
       if (problem) {
         log.error(problem);
         process.exitCode = 1;
         return;
       }
+      const fromRepo = parseRepoTarget(destino);
       try {
-        const code = await runServerScript('plugin-install', [path.resolve(zip)], {
+        const code = await runServerScript(
+          'plugin-install',
+          [fromRepo ? destino : path.resolve(destino)],
+          { env: { DATABASE_URL: loadConfig().databaseUrl } },
+        );
+        if (code === 0) {
+          log.success('Cada empresa lo activa en Aplicaciones');
+          if (fromRepo) {
+            log.dim(
+              '  Lo que el catálogo del operador no verifica queda aislado: no corre en ninguna empresa.',
+            );
+          }
+        } else process.exitCode = code;
+      } catch (err: any) {
+        log.error(err.message);
+        process.exitCode = 1;
+      }
+    });
+
+  // ── openfactu plugin releases / update ──
+  const releasesOf = async (objetivo: string) => {
+    try {
+      const code = await runServerScript('plugin-releases', [objetivo], {
+        env: { DATABASE_URL: loadConfig().databaseUrl },
+      });
+      if (code !== 0) process.exitCode = code;
+      return code;
+    } catch (err: any) {
+      log.error(err.message);
+      process.exitCode = 1;
+      return 1;
+    }
+  };
+
+  plugin
+    .command('releases <repo-o-shortId>')
+    .description('Lista las releases con plugin de un repositorio (owner/repo) o de un paquete')
+    .action(async (objetivo: string) => {
+      await releasesOf(objetivo);
+    });
+
+  plugin
+    .command('update <shortId>')
+    .description('Dice si hay una versión más nueva en GitHub y cómo instalarla; no activa nada')
+    .action(async (shortId: string) => {
+      const code = await releasesOf(shortId);
+      if (code === 0) {
+        log.dim('  Para instalarla: openfactu plugin install owner/repo@tag');
+        log.dim(
+          '  Cada empresa la activa en Aplicaciones (si pide más permisos, los vuelve a aceptar).',
+        );
+      }
+    });
+
+  // ── openfactu plugin uninstall ──
+  plugin
+    .command('uninstall <shortId> <clave>')
+    .description(
+      'Quita una versión del servidor (carpeta, zip y fila). No si una empresa la tiene fijada; no toca datos',
+    )
+    .action(async (shortId: string, clave: string) => {
+      try {
+        const code = await runServerScript('plugin-uninstall', [shortId, clave], {
           env: { DATABASE_URL: loadConfig().databaseUrl },
         });
-        if (code === 0) log.success('Actívalo en cada empresa desde /apps');
-        else process.exitCode = code;
+        if (code !== 0) process.exitCode = code;
+      } catch (err: any) {
+        log.error(err.message);
+        process.exitCode = 1;
+      }
+    });
+
+  // ── openfactu plugin trust ──
+  plugin
+    .command('trust <shortId> <clave>')
+    .description(
+      'El dueño de un servidor dedicado da por verificada una versión sin verificar (exige PLUGINS_OWNER_TRUST=true)',
+    )
+    .action(async (shortId: string, clave: string) => {
+      log.warn(
+        'Solo para servidores dedicados: exige PLUGINS_OWNER_TRUST=true en el servidor y la versión pasa a correr en todas sus empresas.',
+      );
+      try {
+        const code = await runServerScript('plugin-trust', [shortId, clave], {
+          env: { DATABASE_URL: loadConfig().databaseUrl },
+        });
+        if (code !== 0) process.exitCode = code;
+      } catch (err: any) {
+        log.error(err.message);
+        process.exitCode = 1;
+      }
+    });
+
+  // ── openfactu plugin catalog ──
+  plugin
+    .command('catalog')
+    .description(
+      'Pide el catálogo firmado del operador (PLUGINS_CATALOG_URL), lo aplica y enseña su estado',
+    )
+    .action(async () => {
+      try {
+        const code = await runServerScript('plugin-catalog', [], {
+          env: { DATABASE_URL: loadConfig().databaseUrl },
+        });
+        if (code !== 0) process.exitCode = code;
       } catch (err: any) {
         log.error(err.message);
         process.exitCode = 1;

@@ -75,7 +75,7 @@ export function removalProblem(
 ): string | null {
   if (kind === 'missing') return 'No existe en plugins/';
   if (kind === 'store') {
-    return 'Las versiones instaladas no se borran a mano: desinstalar llega en la fase 3';
+    return 'Las versiones instaladas no se borran a mano: usa openfactu plugin uninstall <shortId> <clave>';
   }
   if (kind === 'other') return 'No es una copia de desarrollo de plugins/';
   if (kind === 'dev-link' && op === 'remove')

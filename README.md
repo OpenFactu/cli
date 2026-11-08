@@ -197,7 +197,12 @@ openfactu doctor --json   # Salida en JSON para scripts
 |---------|-------------|
 | `openfactu plugin list` | Paquetes del catalogo, sus versiones y que empresas las tienen (activa, inactiva, bloqueada) |
 | `openfactu plugin pack <carpeta> [salida]` | Empaqueta un plugin en un zip determinista (lanza `plugin:pack` del servidor) |
-| `openfactu plugin install <zip>` | Instala el zip como una version (lanza `plugin:install`); no activa nada |
+| `openfactu plugin install <zip \| owner/repo[@tag]>` | Instala un zip o la release de un repositorio de GitHub como una version (lanza `plugin:install`); no activa nada |
+| `openfactu plugin releases <owner/repo \| shortId>` | Lista las releases con fichero de plugin, marca las instaladas y la mas nueva (lanza `plugin:releases`) |
+| `openfactu plugin update <shortId>` | Dice si hay una version mas nueva en GitHub y como instalarla; nunca activa nada |
+| `openfactu plugin uninstall <shortId> <clave>` | Quita una version del servidor (carpeta, zip y fila); no si una empresa la tiene fijada y no toca datos (lanza `plugin:uninstall`) |
+| `openfactu plugin trust <shortId> <clave>` | El dueño de un servidor dedicado da por verificada una version sin verificar; exige `PLUGINS_OWNER_TRUST=true` (lanza `plugin:trust`) |
+| `openfactu plugin catalog` | Pide el catalogo firmado del operador (`PLUGINS_CATALOG_URL`), lo aplica y enseña su estado (lanza `plugin:catalog`) |
 | `openfactu plugin migrations <shortId>` | Migraciones aplicadas por empresa, version fijada y suelo (`minSchema`) |
 | `openfactu plugin remove <nombre>` | Borra una copia de desarrollo de `plugins/` (no un enlace) |
 | `openfactu plugin link [carpeta]` | Enlaza un plugin externo en `plugins/` (junction en Windows), con el `id` del manifiesto como nombre |
@@ -216,6 +221,20 @@ openfactu plugin install ./plugin-mi-plugin-1.0.0.zip
 
 En Docker, el zip se instala dentro del contenedor: `docker compose exec server node dist/scripts/plugin-install.js <zip>`.
 
+**Instalar desde GitHub**:
+
+```bash
+openfactu plugin releases acme/etiquetas         # que releases tienen fichero de plugin
+openfactu plugin install acme/etiquetas          # la mas nueva que no es prerelease
+openfactu plugin install acme/etiquetas@v1.3.0   # una tag concreta
+openfactu plugin update abcd1234                 # hay algo mas nuevo que lo instalado? (no instala ni activa)
+openfactu plugin uninstall abcd1234 1.0.0-1a2b3c4d
+```
+
+`install` baja el `plugin-<id>-<version>.zip` de la release, comprueba su hash, su manifiesto y la atestacion de procedencia de ese repositorio y ese commit, y enseña el aviso (repositorio, commit, permisos, red, nivel). Desde la consola no se pide aceptarlo: eres el operador. Instalar no activa nada: cada empresa lo activa en Aplicaciones, y si una version nueva pide mas permisos, cada empresa vuelve a aceptarlos.
+
+Lo que el catalogo del operador no verifica (`openfactu plugin catalog`) se instala pero queda **aislado**: hasta que el servidor tenga plugins aislados, no corre en ninguna empresa. El dueño de un servidor dedicado puede hacerlo suyo con `openfactu plugin trust <shortId> <clave>`, que exige `PLUGINS_OWNER_TRUST=true` y no es para servidores compartidos. Una version retirada por el catalogo se bloquea en todas las empresas sin tocar sus datos. El prefijo `openfactu-` esta reservado a versiones verificadas.
+
 **Desarrollar un plugin**:
 
 ```bash
@@ -226,7 +245,7 @@ openfactu plugin push ./mi-plugin --server http://host:3000 --client-id ofk_... 
 openfactu plugin watch ./mi-plugin --server http://host:3000 --client-id ofk_... --client-secret ofs_...
 ```
 
-La carpeta enlazada o subida se nombra por el `id` de su `manifest.json` (v2), no por el nombre de la carpeta. `push` y `watch` no suben `node_modules` ni ficheros ocultos, ni siguen enlaces (simbólicos o junctions) a ficheros o carpetas. Instalar, actualizar y buscar desde GitHub, y desinstalar versiones, llegan en la fase 3.
+La carpeta enlazada o subida se nombra por el `id` de su `manifest.json` (v2), no por el nombre de la carpeta. `push` y `watch` no suben `node_modules` ni ficheros ocultos, ni siguen enlaces (simbólicos o junctions) a ficheros o carpetas.
 
 ### Otros
 

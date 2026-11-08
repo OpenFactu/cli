@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { createCLI } from '../src/index';
 import { Command } from 'commander';
+import fs from 'fs';
+import path from 'path';
 
 describe('CLI', () => {
   let cli: Command;
@@ -148,11 +150,20 @@ describe('CLI', () => {
   it('plugin tiene los subcomandos del sistema de plugins', () => {
     const plugin = cli.commands.find((c) => c.name() === 'plugin')!;
     expect(plugin.commands.map((c) => c.name()).sort()).toEqual([
-      'dev', 'install', 'link', 'list', 'migrations', 'pack', 'push', 'remove', 'unlink', 'watch',
+      'catalog', 'dev', 'install', 'link', 'list', 'migrations', 'pack', 'push', 'releases', 'remove',
+      'trust', 'uninstall', 'unlink', 'update', 'watch',
     ]);
     expect(
       plugin.commands.find((c) => c.name() === 'install')!.registeredArguments.map((a) => a.name()),
-    ).toEqual(['zip']);
+    ).toEqual(['destino']);
+  });
+
+  it('plugin no deja nada de la fase 3 pendiente', () => {
+    const plugin = cli.commands.find((c) => c.name() === 'plugin')!;
+    expect(plugin.helpInformation()).not.toMatch(/fase 3/);
+    expect(fs.readFileSync(path.join(__dirname, '../src/commands/plugin.ts'), 'utf8')).not.toMatch(
+      /llega en la fase 3/,
+    );
   });
 
   it('tiene al menos 25 comandos registrados', () => {

@@ -23,7 +23,9 @@ import {
   catalogRows,
   devPinsOf,
   readPluginMigrations,
+  readPluginWork,
   migrationRows,
+  workRows,
   CatalogSnapshot,
   AppliedRow,
 } from '../src/utils/pluginCatalog';
@@ -459,6 +461,76 @@ describe('catálogo y migraciones', () => {
     ).toBe(true);
     expect(db.seen.some((q) => q.text.includes('abcd1234'))).toBe(false);
   });
+  it('tasks: solo consultas, sin las tablas se omite la empresa y la shortId va como parámetro', async () => {
+    const db = fakeDb((text, params) =>
+      text.includes('to_regclass')
+        ? [
+            params?.[0] === '"tenant_a"."_PluginChannel"'
+              ? { c: 'x', q: 'y' }
+              : { c: null, q: null },
+          ]
+        : [
+            {
+              channel: 'fiscal:admin',
+              nextRunAt: '2026-11-09T10:00:00.000Z',
+              lastStatus: 'failed',
+              failures: '3',
+              pending: '2',
+              held: '0',
+              rejected: '1',
+            },
+            {
+              channel: 'job:sync',
+              nextRunAt: null,
+              lastStatus: null,
+              failures: 0,
+              pending: 0,
+              held: 0,
+              rejected: 0,
+            },
+          ],
+    );
+    const got = await readPluginWork(db, SNAP.tenants, 'abcd1234');
+    expect(got).toEqual([
+      {
+        tenant: 'Empresa A',
+        channel: 'fiscal:admin',
+        nextRunAt: '2026-11-09T10:00:00.000Z',
+        lastStatus: 'failed',
+        failures: 3,
+        pending: 2,
+        held: 0,
+        rejected: 1,
+      },
+      {
+        tenant: 'Empresa A',
+        channel: 'job:sync',
+        nextRunAt: null,
+        lastStatus: null,
+        failures: 0,
+        pending: 0,
+        held: 0,
+        rejected: 0,
+      },
+    ]);
+    expect(db.seen.every((q) => /^\s*SELECT\b/i.test(q.text))).toBe(true);
+    const data = db.seen.filter((q) => !q.text.includes('to_regclass'));
+    expect(data).toHaveLength(1);
+    expect(data[0].text).toContain('"tenant_a"."_PluginChannel"');
+    expect(data[0].text).toContain('"tenant_a"."_PluginQueueItem"');
+    expect(data[0].params).toEqual(['abcd1234']);
+    expect(db.seen.some((q) => q.text.includes('abcd1234'))).toBe(false);
+  });
+  it('tasks: una shortId o un esquema que no valen no llegan a consultarse', async () => {
+    const db = fakeDb(() => []);
+    await expect(readPluginWork(db, SNAP.tenants, 'ABCD; DROP')).rejects.toThrow(
+      'no es una shortId',
+    );
+    await expect(
+      readPluginWork(db, [{ id: 'x', name: 'X', schemaName: 'x"; DROP' }], 'abcd1234'),
+    ).rejects.toThrow('Nombre de esquema no válido');
+    expect(db.seen).toEqual([]);
+  });
   it('lo que no vale no llega a consultarse', async () => {
     const db = fakeDb(() => []);
     await expect(readPluginMigrations(db, SNAP.tenants, 'ABCD; DROP')).rejects.toThrow(
@@ -494,6 +566,47 @@ describe('catálogo y migraciones', () => {
   });
 });
 
+describe('tasks', () => {
+  it('tasks: una fila por empresa y canal', () => {
+    expect(
+      workRows([
+        {
+          tenant: 'acme',
+          channel: 'fiscal:admin',
+          nextRunAt: '2026-11-09T10:00:00.000Z',
+          lastStatus: 'failed',
+          failures: 3,
+          pending: 2,
+          held: 0,
+          rejected: 1,
+        },
+      ]),
+    ).toEqual([
+      [
+        'acme',
+        'fiscal:admin',
+        '2026-11-09T10:00:00.000Z',
+        'failed',
+        '3',
+        '2 pendientes · 0 retenidos · 1 rechazados',
+      ],
+    ]);
+    expect(
+      workRows([
+        {
+          tenant: 'acme',
+          channel: 'job:sync',
+          nextRunAt: null,
+          lastStatus: null,
+          failures: 0,
+          pending: 0,
+          held: 0,
+          rejected: 0,
+        },
+      ]),
+    ).toEqual([['acme', 'job:sync', '—', '—', '0', '—']]);
+  });
+});
 describe('push', () => {
   it('lo que se sube: sin node_modules ni ocultos, con dist', () => {
     const dir = write(tmp(), {

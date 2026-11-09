@@ -173,3 +173,87 @@ export function migrationRows(
       ];
     });
 }
+
+export interface PluginWorkRow {
+  tenant: string;
+  channel: string;
+  nextRunAt: string | null;
+  lastStatus: string | null;
+  failures: number;
+  pending: number;
+  held: number;
+  rejected: number;
+}
+
+/**
+ * Por empresa, `_PluginChannel` y los recuentos de `_PluginQueueItem` de ese plugin (solo SELECT).
+ * Una empresa sin las tablas (anterior a la migración 104) no aporta filas. Los canales sin fila
+ * en `_PluginChannel` pero con cola salen también, con sus recuentos.
+ */
+export async function readPluginWork(
+  db: Queryable,
+  tenants: CatalogSnapshot['tenants'],
+  shortId: string,
+): Promise<PluginWorkRow[]> {
+  if (!SHORT_ID.test(shortId)) {
+    throw new Error(
+      `La clave ${shortId} no es una shortId (una letra y siete letras o cifras, en minúsculas)`,
+    );
+  }
+  for (const t of tenants) {
+    if (!SCHEMA.test(t.schemaName)) throw new Error(`Nombre de esquema no válido: ${t.schemaName}`);
+  }
+  const out: PluginWorkRow[] = [];
+  for (const t of [...tenants].sort((a, b) => byText(a.name, b.name))) {
+    const channelTable = `"${t.schemaName}"."_PluginChannel"`;
+    const queueTable = `"${t.schemaName}"."_PluginQueueItem"`;
+    const reg = await db.query('SELECT to_regclass($1) AS c, to_regclass($2) AS q', [
+      channelTable,
+      queueTable,
+    ]);
+    if (!reg.rows[0]?.c || !reg.rows[0]?.q) continue;
+    const res = await db.query(
+      `SELECT COALESCE(c."channel", q."channel") AS channel,
+              c."nextRunAt", c."lastStatus", COALESCE(c."failures", 0) AS failures,
+              COALESCE(q.pending, 0) AS pending, COALESCE(q.held, 0) AS held,
+              COALESCE(q.rejected, 0) AS rejected
+         FROM (SELECT * FROM ${channelTable} WHERE "pluginId" = $1) c
+         FULL JOIN (
+           SELECT "channel",
+                  COUNT(*) FILTER (WHERE "status" IN ('pending', 'sending')) AS pending,
+                  COUNT(*) FILTER (WHERE "status" = 'held') AS held,
+                  COUNT(*) FILTER (WHERE "status" = 'rejected') AS rejected
+             FROM ${queueTable} WHERE "pluginId" = $1 GROUP BY "channel"
+         ) q ON q."channel" = c."channel"
+        ORDER BY 1`,
+      [shortId],
+    );
+    for (const r of res.rows) {
+      out.push({
+        tenant: t.name,
+        channel: r.channel,
+        nextRunAt: r.nextRunAt ? new Date(r.nextRunAt).toISOString() : null,
+        lastStatus: r.lastStatus ?? null,
+        failures: Number(r.failures),
+        pending: Number(r.pending),
+        held: Number(r.held),
+        rejected: Number(r.rejected),
+      });
+    }
+  }
+  return out;
+}
+
+/** [empresa, canal, siguiente, último estado, fallos, cola] */
+export function workRows(rows: PluginWorkRow[]): string[][] {
+  return rows.map((r) => [
+    r.tenant,
+    r.channel,
+    r.nextRunAt ?? '—',
+    r.lastStatus ?? '—',
+    String(r.failures),
+    r.pending + r.held + r.rejected === 0
+      ? '—'
+      : `${r.pending} pendientes · ${r.held} retenidos · ${r.rejected} rechazados`,
+  ]);
+}

@@ -204,6 +204,7 @@ openfactu doctor --json   # Salida en JSON para scripts
 | `openfactu plugin trust <shortId> <clave>` | El dueño de un servidor dedicado da por verificada una version sin verificar; exige `PLUGINS_OWNER_TRUST=true` (lanza `plugin:trust`) |
 | `openfactu plugin catalog` | Pide el catalogo firmado del operador (`PLUGINS_CATALOG_URL`), lo aplica y enseña su estado (lanza `plugin:catalog`) |
 | `openfactu plugin migrations <shortId>` | Migraciones aplicadas por empresa, version fijada y suelo (`minSchema`) |
+| `openfactu plugin tasks <shortId>` | Tareas periódicas y colas de envío por empresa: siguiente vuelta, último estado, fallos y cola (pendientes, retenidos, rechazados). Solo lectura; una tarea que aún no ha corrido no sale hasta su primera vuelta |
 | `openfactu plugin remove <nombre>` | Borra una copia de desarrollo de `plugins/` (no un enlace) |
 | `openfactu plugin link [carpeta]` | Enlaza un plugin externo en `plugins/` (junction en Windows), con el `id` del manifiesto como nombre |
 | `openfactu plugin unlink <nombre>` | Quita el enlace sin tocar el repositorio enlazado |

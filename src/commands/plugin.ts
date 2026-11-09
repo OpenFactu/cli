@@ -29,6 +29,8 @@ import {
   devPinsOf,
   readPluginMigrations,
   migrationRows,
+  readPluginWork,
+  workRows,
 } from '../utils/pluginCatalog';
 import {
   collectPushFiles,
@@ -233,6 +235,40 @@ export function registerPluginCommand(program: Command) {
           style: { head: [], border: ['dim'] },
         });
         for (const row of migrationRows(catalog, shortId, applied)) table.push(row);
+        console.log(table.toString());
+      } catch (err: any) {
+        log.error(err.message);
+        process.exitCode = 1;
+      } finally {
+        await disconnect();
+      }
+    });
+
+  // ── openfactu plugin tasks ──
+  plugin
+    .command('tasks <shortId>')
+    .description(
+      'Muestra, por empresa, las tareas periódicas y las colas de envío de un plugin (solo lectura)',
+    )
+    .action(async (shortId: string) => {
+      try {
+        const db = getPublicPool();
+        const catalog = await readCatalog(db);
+        const rows = await readPluginWork(db, catalog.tenants, shortId);
+        if (rows.length === 0) {
+          // Una tarea declarada que aún no ha corrido no tiene fila: no sale hasta su primera vuelta.
+          console.log(
+            'Sin tareas ni colas (una tarea que aún no ha corrido no aparece hasta su primera vuelta)',
+          );
+          return;
+        }
+        const table = new Table({
+          head: ['Empresa', 'Canal', 'Siguiente', 'Último estado', 'Fallos', 'Cola'].map((h) =>
+            chalk.white(h),
+          ),
+          style: { head: [], border: ['dim'] },
+        });
+        for (const row of workRows(rows)) table.push(row);
         console.log(table.toString());
       } catch (err: any) {
         log.error(err.message);

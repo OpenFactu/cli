@@ -151,7 +151,7 @@ describe('CLI', () => {
     const plugin = cli.commands.find((c) => c.name() === 'plugin')!;
     expect(plugin.commands.map((c) => c.name()).sort()).toEqual([
       'catalog', 'dev', 'install', 'link', 'list', 'migrations', 'pack', 'push', 'releases', 'remove',
-      'trust', 'uninstall', 'unlink', 'update', 'watch',
+      'tasks', 'trust', 'uninstall', 'unlink', 'update', 'watch',
     ]);
     expect(
       plugin.commands.find((c) => c.name() === 'install')!.registeredArguments.map((a) => a.name()),

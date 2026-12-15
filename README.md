@@ -222,6 +222,8 @@ openfactu plugin install ./plugin-mi-plugin-1.0.0.zip
 
 En Docker, el zip se instala dentro del contenedor: `docker compose exec server node dist/scripts/plugin-install.js <zip>`.
 
+`pack` e `install` rechazan un manifiesto que pide en `permissions` algo que un plugin no puede tener: una ruta que no esta en el catalogo de permisos, una de las que quedan siempre fuera de su alcance (usuarios, tokens, plugins, webhooks...) o un permiso de plugin (`/p/...`). Los permisos propios del plugin van en `ownPermissions` (ver *Permisos e identidad* en el README de `@openfactu/plugin-sdk`).
+
 **Instalar desde GitHub**:
 
 ```bash
